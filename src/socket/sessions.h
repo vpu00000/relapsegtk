@@ -22,6 +22,7 @@ typedef struct {
     void (*dialog_close)(const char *path, gint64 id, gpointer user_data);
     void (*dialogs_reset)(const char *path, gpointer user_data);
     void (*ready_changed)(const char *path, gpointer user_data);
+    void (*file_request)(const char *path, JsonObject *request, gpointer user_data);
 } SessionHandlers;
 
 Sessions *sessions_new(const SessionHandlers *handlers, gpointer user_data);
@@ -36,4 +37,5 @@ SocketClientSendResult sessions_execute(Sessions *sessions, const char *path, co
 void sessions_console_input(Sessions *sessions, const char *path, gint64 id, const char *text);
 void sessions_console_closed(Sessions *sessions, const char *path);
 void sessions_dialog_choice(Sessions *sessions, const char *path, gint64 id, guint choice);
+void sessions_file_result(Sessions *sessions, const char *path, JsonObject *result);
 void sessions_free(Sessions *sessions);

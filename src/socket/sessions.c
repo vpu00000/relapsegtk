@@ -125,6 +125,13 @@ static void dialogs_reset(gpointer user_data)
         session->owner->handlers.dialogs_reset(session->path, session->owner->user_data);
 }
 
+static void file_request(JsonObject *request, gpointer user_data)
+{
+    Session *session = user_data;
+    if (session->owner->handlers.file_request)
+        session->owner->handlers.file_request(session->path, request, session->owner->user_data);
+}
+
 static void console_input(gint64 id, gpointer user_data)
 {
     Session *session = user_data;
@@ -218,7 +225,7 @@ void sessions_update(Sessions *sessions, const char *const *paths)
         session->console = console_bridge_new(session->client, &console_handlers, session);
         DialogBridgeHandlers dialog_handlers = {
             .open = dialog_open, .close = dialog_close, .reset = dialogs_reset,
-            .changed = ready_changed, .error = error
+            .changed = ready_changed, .error = error, .file_request = file_request
         };
         session->dialogs = dialog_bridge_new(session->client, &dialog_handlers, session);
         g_hash_table_insert(sessions->clients, session->path, session);
@@ -316,4 +323,10 @@ void sessions_free(Sessions *sessions)
     if (!sessions) return;
     g_hash_table_unref(sessions->clients);
     g_free(sessions);
+}
+
+void sessions_file_result(Sessions *sessions, const char *path, JsonObject *result)
+{
+    Session *session = lookup(sessions, path);
+    if (session) dialog_bridge_file_result(session->dialogs, result);
 }

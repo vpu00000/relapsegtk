@@ -4,6 +4,7 @@
 #include "ui/window.h"
 #include "ui/console.h"
 #include "ui/dialogs.h"
+#include "ui/file_dialogs.h"
 #include "settings/session.h"
 #include "settings/output.h"
 #include "socket/bridge.h"
@@ -28,6 +29,7 @@ typedef struct {
     GHashTable *launches;
     GHashTable *consoles;
     GHashTable *dialogs;
+    GHashTable *file_dialogs;
 } App;
 
 typedef struct {
@@ -152,6 +154,39 @@ static void dialogs_reset(const char *path, gpointer user_data)
 {
     App *app = user_data;
     g_hash_table_remove(app->dialogs, path);
+    g_hash_table_remove(app->file_dialogs, path);
+}
+
+typedef struct {
+    App *app;
+    char *path;
+} FileDialogSession;
+
+static void file_dialog_session_free(gpointer data)
+{
+    FileDialogSession *session = data;
+    g_free(session->path);
+    g_free(session);
+}
+
+static void file_result(JsonObject *result, gpointer data)
+{
+    FileDialogSession *session = data;
+    sessions_file_result(session->app->sessions, session->path, result);
+}
+
+static void file_request(const char *path, JsonObject *request, gpointer data)
+{
+    App *app = data;
+    FileDialogs *dialogs = g_hash_table_lookup(app->file_dialogs, path);
+    if (!dialogs) {
+        FileDialogSession *session = g_new0(FileDialogSession, 1);
+        session->app = app;
+        session->path = g_strdup(path);
+        dialogs = file_dialogs_new(app->window, file_result, session, file_dialog_session_free);
+        g_hash_table_insert(app->file_dialogs, g_strdup(path), dialogs);
+    }
+    file_dialogs_request(dialogs, request);
 }
 
 static void update_connection_status(App *app);
@@ -489,6 +524,7 @@ static void window_destroyed(GtkWidget *window, gpointer user_data)
     }
     g_clear_pointer(&app->sessions, sessions_free);
     g_hash_table_remove_all(app->dialogs);
+    g_hash_table_remove_all(app->file_dialogs);
     g_hash_table_remove_all(app->consoles);
 }
 
@@ -502,6 +538,7 @@ static void free_app(gpointer user_data)
     g_hash_table_unref(app->launches);
     g_hash_table_unref(app->consoles);
     g_hash_table_unref(app->dialogs);
+    g_hash_table_unref(app->file_dialogs);
     g_free(app);
 }
 
@@ -525,6 +562,7 @@ static void activate(GtkApplication *application, gpointer user_data)
     app->launches = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
     app->consoles = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, free_console_view);
     app->dialogs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_hash_table_unref);
+    app->file_dialogs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)file_dialogs_free);
     g_autoptr(GError) settings_error = NULL;
     app->scripts_path = scripts_settings_load(&settings_error);
     if (!app->scripts_path) {
@@ -575,7 +613,7 @@ static void activate(GtkApplication *application, gpointer user_data)
         .console_show = console_show, .console_title = console_title, .console_clear = console_clear,
         .console_entry = console_entry, .console_input = console_input, .console_destroy = console_destroy,
         .dialog_open = dialog_open, .dialog_close = dialog_close, .dialogs_reset = dialogs_reset,
-        .ready_changed = ready_changed
+        .ready_changed = ready_changed, .file_request = file_request
     };
     app->sessions = sessions_new(&session_handlers, app);
     sessions_set_output_enabled(app->sessions, app->redirect_output);

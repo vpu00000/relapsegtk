@@ -178,7 +178,7 @@ static void start_timer(ConsoleBridge *bridge)
 
 static void reconnect(ConsoleBridge *bridge)
 {
-    bridge->deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    bridge->deadline = g_get_monotonic_time() + 120 * G_TIME_SPAN_SECOND;
     start_timer(bridge);
 }
 

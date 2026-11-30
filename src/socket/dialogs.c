@@ -87,14 +87,16 @@ static void message_received(RelapseSocket *socket, GBytes *message, gpointer us
     gsize size;
     const char *data = g_bytes_get_data(message, &size);
     g_autoptr(JsonParser) parser = json_parser_new();
-    if (!size || size > 65536 || memchr(data, 0, size) || !g_utf8_validate(data, size, NULL) ||
+    if (!size || size > 6 * 1024 * 1024 || memchr(data, 0, size) || !g_utf8_validate(data, size, NULL) ||
         !json_parser_load_from_data(parser, data, size, NULL) ||
         !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser))) goto invalid;
     JsonObject *object = json_node_get_object(json_parser_get_root(parser));
     const char *type = string_member(object, "type", 16);
     gint64 id;
     if (!type || !integer_member(object, "id", 1, G_MAXINT32, &id)) goto invalid;
-    if (g_str_equal(type, "close")) {
+    if (g_str_equal(type, "file")) {
+        if (bridge->handlers.file_request) bridge->handlers.file_request(object, bridge->user_data);
+    } else if (g_str_equal(type, "close")) {
         if (g_hash_table_remove(bridge->dialogs, &id) && bridge->handlers.close)
             bridge->handlers.close(id, bridge->user_data);
     } else if (g_str_equal(type, "open")) {
@@ -142,7 +144,7 @@ static gboolean tick(gpointer user_data)
         return G_SOURCE_REMOVE;
     }
     if (relapse_socket_get_state(bridge->channel) == RELAPSE_SOCKET_CLOSED)
-        relapse_socket_connect(bridge->channel, socket_client_get_path(bridge->client), "relapsegtk.dialogs.v1", NULL);
+        relapse_socket_connect(bridge->channel, socket_client_get_path(bridge->client), "relapsegtk.dialogs.v2", NULL);
     return G_SOURCE_CONTINUE;
 }
 
@@ -245,4 +247,15 @@ void dialog_bridge_free(DialogBridge *bridge)
     g_hash_table_unref(bridge->dialogs);
     g_main_context_unref(bridge->context);
     g_free(bridge);
+}
+
+void dialog_bridge_file_result(DialogBridge *bridge, JsonObject *result)
+{
+    if (!bridge->ready) return;
+    g_autoptr(JsonNode) root = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(root, result);
+    g_autofree char *json = json_to_string(root, FALSE);
+    g_autoptr(GBytes) message = g_bytes_new(json, strlen(json));
+    if (relapse_socket_send(bridge->channel, message) != RELAPSE_SOCKET_QUEUED)
+        fail(bridge, "Could not answer the file dialog request");
 }

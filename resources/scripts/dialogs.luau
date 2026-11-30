@@ -1,4 +1,4 @@
-local key = "__relapsegtk_dialogs_v1"
+local key = "__relapsegtk_dialogs_v2"
 local env = getgenv()
 local existing = env[key]
 if existing then
@@ -18,6 +18,8 @@ local delay = clonefunction(task.delay)
 local cancel = clonefunction(task.cancel)
 local peers = {}
 local waiting = {}
+local fileWaiting = {}
+local filePending = 0
 local pending = 0
 local nextId = 0
 local objects = setmetatable({}, { __mode = "k" })
@@ -77,7 +79,7 @@ local function open(config, result, thread)
         peers[peer] = nil
     end
     if not connection then raise("messagebox: RelapseGTK is not connected", 3) end
-    repeat nextId = nextId % 2147483647 + 1 until not waiting[nextId]
+    repeat nextId = nextId % 2147483647 + 1 until not waiting[nextId] and not fileWaiting[nextId]
     local request = { id = nextId, connection = connection, result = result, thread = thread }
     waiting[request.id] = request
     pending += 1
@@ -181,9 +183,157 @@ local function new(options)
     return object
 end
 
+-- File contents travel as base64 because channel messages are JSON text.
+local encode = clonefunction(crypt.base64encode)
+local decode = clonefunction(crypt.base64decode)
+local fileObjects = setmetatable({}, { __mode = "k" })
+local fileMethods, folderMethods = {}, {}
+local makeItem
+
+local function fileComplete(id, message)
+    local request = fileWaiting[id]
+    if not request then return end
+    fileWaiting[id] = nil
+    filePending -= 1
+    defer(function()
+        if status(request.thread) == "suspended" then
+            local ok, failure = resume(request.thread, message)
+            if not ok then raise(failure, 0) end
+        end
+    end)
+end
+
+local function fileCall(message, connection)
+    if filePending >= 64 then raise("File Dialog: too many pending requests", 3) end
+    if not connection then
+        for peer in peers do
+            if peer.Connected then connection = peer; break end
+        end
+    end
+    if not connection or not connection.Connected then raise("File Dialog: RelapseGTK is not connected", 3) end
+    local thread = running()
+    if not thread then raise("File Dialog: a yieldable coroutine is required", 3) end
+    repeat nextId = nextId % 2147483647 + 1 until not waiting[nextId] and not fileWaiting[nextId]
+    message.type, message.id = "file", nextId
+    fileWaiting[nextId] = { thread = thread, connection = connection }
+    filePending += 1
+    if not send(connection, message) then
+        fileWaiting[message.id] = nil
+        filePending -= 1
+        raise("File Dialog: could not send request", 3)
+    end
+    local response = yield()
+    if response.error then raise("File Dialog: " .. response.error, 3) end
+    return response, connection
+end
+
+local function content(value)
+    if type(value) ~= "string" then raise("File Dialog: content must be a string", 3) end
+    if #value > 4 * 1024 * 1024 then raise("File Dialog: content exceeds 4 MiB", 3) end
+    return encode(value)
+end
+
+local function itemInfo(self)
+    local info = fileObjects[self]
+    if not info then raise("File Dialog: file or folder object expected", 3) end
+    return info
+end
+
+local function itemCall(self, action, fields)
+    local info = itemInfo(self)
+    fields = fields or {}
+    fields.action, fields.handle = action, info.handle
+    return fileCall(fields, info.connection)
+end
+
+function fileMethods:GetName() return itemInfo(self).name end
+function fileMethods:IsFile() return not itemInfo(self).folder end
+function fileMethods:IsFolder() return itemInfo(self).folder end
+function fileMethods:Delete() itemCall(self, "delete") end
+function fileMethods:Read() return decode(itemCall(self, "read").content) end
+function fileMethods:Write(value) itemCall(self, "write", { content = content(value) }) end
+function fileMethods:Append(value) itemCall(self, "append", { content = content(value) }) end
+
+folderMethods.GetName = fileMethods.GetName
+folderMethods.IsFile = fileMethods.IsFile
+folderMethods.IsFolder = fileMethods.IsFolder
+folderMethods.Delete = fileMethods.Delete
+function folderMethods:List(recursive)
+    if recursive ~= nil and type(recursive) ~= "boolean" then raise("List: boolean expected", 2) end
+    local response, connection = itemCall(self, "list", { recursive = recursive == true })
+    local items = {}
+    for i, item in response.items do items[i] = makeItem(item, connection) end
+    return items
+end
+function folderMethods:MakeFolder(name)
+    name = text(name, "MakeFolder name", 255)
+    if name == "" or name == "." or name == ".." or string.find(name, "[/\\]") then
+        raise("MakeFolder: a single folder name is required", 2)
+    end
+    local response, connection = itemCall(self, "mkdir", { name = name })
+    return makeItem(response.items[1], connection)
+end
+table.freeze(fileMethods)
+table.freeze(folderMethods)
+local fileMeta = table.freeze({ __index = fileMethods, __metatable = "File Dialog file" })
+local folderMeta = table.freeze({ __index = folderMethods, __metatable = "File Dialog folder" })
+makeItem = function(info, connection)
+    local object = setmetatable({}, info.folder and folderMeta or fileMeta)
+    fileObjects[object] = { handle = info.handle, name = info.name, folder = info.folder, connection = connection }
+    return object
+end
+
+local function extension(value)
+    value = text(value, "File Dialog extension", 64)
+    if value == "" or not string.match(value, "^[%w_-]+$") then
+        raise("File Dialog: extensions must be names without dots or wildcards (e.g. json)", 3)
+    end
+    return value
+end
+
+local function choose(action, options, payload)
+    if options == nil then options = {} end
+    if type(options) ~= "table" then raise("File Dialog: options table expected", 3) end
+    local request = { action = action, content = payload }
+    if options.title ~= nil then request.title = text(options.title, "File Dialog title", 255) end
+    if options.defaultPath ~= nil then request.defaultPath = text(options.defaultPath, "File Dialog defaultPath", 4096) end
+    if action ~= "folder" and options.extensionFilter ~= nil then
+        if type(options.extensionFilter) ~= "table" or #options.extensionFilter > 32 then
+            raise("File Dialog: extensionFilter must be an array of up to 32 extensions", 3)
+        end
+        -- Omit empty arrays: RelapseChannel encodes an empty Luau table as an object.
+        if #options.extensionFilter > 0 then
+            request.extensions = {}
+            for i, value in ipairs(options.extensionFilter) do request.extensions[i] = extension(value) end
+        end
+    end
+    if action == "save" then
+        if options.suggestedName ~= nil then
+            request.suggestedName = text(options.suggestedName, "File Dialog suggestedName", 255)
+            if string.find(request.suggestedName, "[/\\]") or request.suggestedName == "." or request.suggestedName == ".." then
+                raise("File Dialog: suggestedName must be a filename", 3)
+            end
+        end
+        if options.defaultExtension ~= nil then request.defaultExtension = extension(options.defaultExtension) end
+    end
+    local response, connection = fileCall(request)
+    if response.cancelled then return nil end
+    if action == "files" then
+        local items = {}
+        for i, item in response.items do items[i] = makeItem(item, connection) end
+        return items
+    end
+    return makeItem(response.items[1], connection)
+end
+
+env.openfiledialog = function(options) return choose("open", options) end
+env.openfilesdialog = function(options) return choose("files", options) end
+env.openfolderdialog = function(options) return choose("folder", options) end
+env.savefiledialog = function(value, options) return choose("save", options, content(value)) end
+
 function state.publish()
     if state.channel and state.channel.IsPublished then return end
-    local channel = RelapseChannel.new("relapsegtk.dialogs.v1")
+    local channel = RelapseChannel.new("relapsegtk.dialogs.v2")
     state.channel = channel
     channel.Connected:Connect(function(connection)
         peers[connection] = true
@@ -192,8 +342,16 @@ function state.publish()
             for _, request in waiting do
                 if request.connection == connection then complete(request, "ForceClosed") end
             end
+            for id, request in fileWaiting do
+                if request.connection == connection then fileComplete(id, { error = "RelapseGTK disconnected" }) end
+            end
         end)
         connection.MessageReceived:Connect(function(message)
+            if type(message) == "table" and message.op == "file_result" and type(message.id) == "number" then
+                local request = fileWaiting[message.id]
+                if request and request.connection == connection then fileComplete(message.id, message) end
+                return
+            end
             if type(message) ~= "table" or message.op ~= "choice" or type(message.id) ~= "number" or
                 message.id % 1 ~= 0 or message.id < 1 or message.id > 2147483647 or
                 type(message.choice) ~= "number" or message.choice % 1 ~= 0 or message.choice < 0 or message.choice > 16 then

@@ -37,7 +37,7 @@ target_link_libraries(relapse-socket PUBLIC PkgConfig::GIO PRIVATE PkgConfig::JS
 
 add_library(relapse-bridge STATIC src/socket/bridge.c src/socket/console.c src/socket/dialogs.c)
 target_compile_features(relapse-bridge PUBLIC c_std_11)
-target_link_libraries(relapse-bridge PUBLIC relapse-socket PRIVATE PkgConfig::JSON_GLIB)
+target_link_libraries(relapse-bridge PUBLIC relapse-socket PkgConfig::JSON_GLIB)
 
 add_library(relapse-sessions STATIC src/socket/sessions.c)
 target_compile_features(relapse-sessions PUBLIC c_std_11)
@@ -46,10 +46,10 @@ target_link_libraries(relapse-sessions PUBLIC relapse-bridge)
 add_library(relapse-ui STATIC
     src/ui/window.c src/ui/style.c src/ui/editor.c src/ui/editor_wrap.c src/ui/scripts.c src/ui/tabs.c src/ui/settings.c
     src/ui/tab_strip.c src/ui/toolbar.c src/ui/output.c src/ui/search.c src/ui/shader_strip.c src/ui/profiles.c src/ui/console.c
-    src/ui/picker.c src/ui/accounts.c src/ui/dialogs.c src/ui/configuration.c)
+    src/ui/picker.c src/ui/accounts.c src/ui/dialogs.c src/ui/file_dialogs.c src/ui/configuration.c)
 target_compile_features(relapse-ui PUBLIC c_std_11)
 target_include_directories(relapse-ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(relapse-ui PUBLIC PkgConfig::GTK4 relapse-settings relapse-profiles PRIVATE relapse-state PkgConfig::GTKSOURCE)
+target_link_libraries(relapse-ui PUBLIC PkgConfig::GTK4 relapse-settings relapse-profiles PkgConfig::JSON_GLIB PRIVATE relapse-state PkgConfig::GTKSOURCE)
 
 find_program(GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)
 set(APP_RESOURCES "${CMAKE_CURRENT_BINARY_DIR}/relapsegtk-resources.c")

@@ -2,8 +2,6 @@
 #include "configuration.h"
 #include "picker.h"
 
-#include <glib/gstdio.h>
-#include <unistd.h>
 #include <string.h>
 
 typedef struct {
@@ -16,9 +14,6 @@ typedef struct {
     SettingsChangedFunc changed;
     RestoreTabsChangedFunc restore_changed;
     OutputChangedFunc output_changed;
-    GtkWidget *launcher_button;
-    GtkLabel *launcher_path;
-    LauncherChangedFunc launcher_changed;
     GtkWindow *configuration;
     GtkWidget *scripts_button;
     GtkLabel *scripts_path_label;
@@ -48,12 +43,6 @@ static void set_path_label(GtkLabel *label, const char *path)
     gtk_widget_set_tooltip_text(GTK_WIDGET(label), full);
 }
 
-void settings_set_launcher(GtkWidget *page, const char *path)
-{
-    Settings *state = g_object_get_data(G_OBJECT(page), "settings");
-    set_path_label(state->launcher_path, path);
-}
-
 void settings_set_scripts_path(GtkWidget *page, const char *path)
 {
     Settings *state = g_object_get_data(G_OBJECT(page), "settings");
@@ -76,29 +65,7 @@ static void picker_error(GtkWidget *page, const char *title, const GError *error
 static void picker_finished(Settings *state)
 {
     g_clear_object(&state->picker);
-    gtk_widget_set_sensitive(state->launcher_button, TRUE);
     gtk_widget_set_sensitive(state->scripts_button, TRUE);
-}
-
-static void launcher_chosen(GFile *file, const GError *error, gpointer user_data)
-{
-    GWeakRef *owner = user_data;
-    g_autoptr(GtkWidget) page = g_weak_ref_get(owner);
-    Settings *state = page ? g_object_get_data(G_OBJECT(page), "settings") : NULL;
-    if (state && !state->stopped) {
-        picker_finished(state);
-        g_autoptr(GError) failure = error ? g_error_copy(error) : NULL;
-        if (file) {
-            g_autofree char *path = g_file_get_path(file);
-            if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR) || g_access(path, X_OK) != 0)
-                g_set_error_literal(&failure, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Choose a local executable file.");
-            else if (!state->launcher_changed || state->launcher_changed(path, &failure, state->user_data))
-                settings_set_launcher(page, path);
-        }
-        picker_error(page, "Could not select launcher", failure);
-    }
-    g_weak_ref_clear(owner);
-    g_free(owner);
 }
 
 static void scripts_chosen(GFile *file, const GError *error, gpointer user_data)
@@ -130,16 +97,6 @@ static GWeakRef *picker_owner(GtkWidget *page, GtkWidget *button)
     GWeakRef *owner = g_new0(GWeakRef, 1);
     g_weak_ref_init(owner, page);
     return owner;
-}
-
-static void select_launcher(GtkButton *button, gpointer user_data)
-{
-    GtkWidget *page = user_data;
-    Settings *state = g_object_get_data(G_OBJECT(page), "settings");
-    if (state->stopped || state->picker) return;
-    GWeakRef *owner = picker_owner(page, GTK_WIDGET(button));
-    picker_open_file(GTK_WINDOW(gtk_widget_get_root(page)), "Select launcher", "Select",
-        NULL, state->picker, launcher_chosen, owner);
 }
 
 static void select_scripts(GtkButton *button, gpointer user_data)
@@ -312,14 +269,13 @@ static GtkWidget *path_button(GtkLabel **value, const char *action)
 
 GtkWidget *settings_new(const EditorSettings *settings, SettingsChangedFunc changed,
                        RestoreTabsChangedFunc restore_callback, OutputChangedFunc output_callback,
-                       LauncherChangedFunc launcher_callback, ScriptsChangedFunc scripts_callback,
+                       ScriptsChangedFunc scripts_callback,
                        gpointer user_data)
 {
     Settings *state = g_new0(Settings, 1);
     state->changed = changed;
     state->restore_changed = restore_callback;
     state->output_changed = output_callback;
-    state->launcher_changed = launcher_callback;
     state->scripts_changed = scripts_callback;
     state->user_data = user_data;
     GtkWidget *page = gtk_scrolled_window_new();
@@ -407,10 +363,6 @@ GtkWidget *settings_new(const EditorSettings *settings, SettingsChangedFunc chan
     g_signal_connect(state->output, "notify::active", G_CALLBACK(output_changed), state);
 
     section_start(grid, &row, "Profiles");
-    state->launcher_button = path_button(&state->launcher_path, "Choose launcher executable");
-    add_option(grid, &row, "Launcher", state->launcher_button);
-    g_signal_connect(state->launcher_button, "clicked", G_CALLBACK(select_launcher), page);
-
     GtkWidget *configuration = gtk_button_new_with_label("Configure…");
     gtk_accessible_update_property(GTK_ACCESSIBLE(configuration),
         GTK_ACCESSIBLE_PROPERTY_LABEL, "Configure global profile defaults", -1);

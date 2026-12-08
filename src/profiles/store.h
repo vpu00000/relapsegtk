@@ -15,5 +15,6 @@ char *profile_socket_name(const char *path);
 gboolean profile_is_running(const char *name);
 /* An empty destination returns NULL without an error. */
 char *profile_join_uri(const char *place_id, const char *job_id, GError **error);
-GSubprocess *profile_launch(const char *launcher, const char *name,
+/* Prefer the installed launcher; use the saved path only when it is absent. */
+GSubprocess *profile_launch(const char *fallback_launcher, const char *name,
                             const char *place_id, const char *job_id, GError **error);

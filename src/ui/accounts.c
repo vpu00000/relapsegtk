@@ -445,7 +445,7 @@ static const ProfileJoinTarget *row_target(AccountRow *row, gboolean running)
     Accounts *accounts = row->accounts;
     const ProfileJoinTarget *target = running && accounts->session
         ? accounts->session(row->name, accounts->user_data) : NULL;
-    return target && target->place && target->job ? target : NULL;
+    return target && target->place ? target : NULL;
 }
 
 static gboolean set_place_label(GtkLabel *label, const char *place, const char *title)
@@ -487,8 +487,8 @@ static void capture_target(GtkButton *button, AccountRow *row)
     Accounts *accounts = row->accounts;
     if (accounts->stopped) return;
     const ProfileJoinTarget *target = row_target(row, row_running(row));
-    if (!target) {
-        set_message(accounts->target_error, "Waiting for this profile to connect to a game.");
+    if (!target || !target->job) {
+        set_message(accounts->target_error, "Waiting for this profile’s server details.");
         return;
     }
     /* Own both identifiers. Row refresh, rename, exit or removal must never
@@ -543,7 +543,10 @@ static void update_row_session(AccountRow *row)
         set_place_label(row->session_label, target->place, target->title);
     else
         set_place_label(row->session_label, NULL, row->is_running ? "Waiting for game" : "—");
-    const char *hint = target ? "Use this profile’s current place and server"
+    gboolean joinable = target && target->job;
+    gtk_widget_set_sensitive(row->capture, joinable);
+    const char *hint = joinable ? "Use this profile’s current place and server"
+        : target ? "Waiting for this profile’s server details"
         : "Waiting for this profile to connect to a game";
     if (g_strcmp0(gtk_widget_get_tooltip_text(row->capture), hint) != 0)
         gtk_widget_set_tooltip_text(row->capture, hint);
@@ -1127,7 +1130,7 @@ static void open_dialog(Accounts *accounts, DialogMode mode, const char *name)
         gtk_label_set_max_width_chars(GTK_LABEL(message), 44);
         gtk_widget_add_css_class(message, "account-name");
         gtk_box_append(GTK_BOX(box), message);
-        GtkWidget *detail = gtk_label_new("Its saved login and local data will be moved to Trash.");
+        GtkWidget *detail = gtk_label_new("Its saved login, settings and local data will be moved to Trash.");
         gtk_label_set_xalign(GTK_LABEL(detail), 0);
         gtk_label_set_wrap(GTK_LABEL(detail), TRUE);
         gtk_label_set_max_width_chars(GTK_LABEL(detail), 44);

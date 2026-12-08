@@ -6,6 +6,7 @@
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <linux/fs.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -181,19 +182,19 @@ static int set_work_permissions(int fd, mode_t mode)
     return chmod(path, mode);
 }
 
-static void delete_profile(GTask *task, gpointer source_object, gpointer task_data, GCancellable *cancellable)
+static gboolean trash_profile_directory(const char *path, GCancellable *cancellable, GError **result_error)
 {
-    (void)source_object;
-    const char *name = task_data;
-    if (!profile_name_valid(name)) {
-        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid profile name.");
-        return;
-    }
-    g_autofree char *directory = profiles_directory();
+    g_autofree char *directory = g_path_get_dirname(path);
+    g_autofree char *name = g_path_get_basename(path);
     int parent = g_open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0);
     int source = parent < 0 ? -1 : openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    int lock = source < 0 ? -1 : openat(source, ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     int failure = errno;
+    if (source < 0 && failure == ENOENT) {
+        if (parent >= 0) close(parent);
+        return TRUE;
+    }
+    int lock = source < 0 ? -1 : openat(source, ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (source >= 0) failure = errno;
     gboolean ready = FALSE, deleted = FALSE;
     g_autoptr(GError) error = NULL;
     struct stat info, current;
@@ -233,7 +234,6 @@ static void delete_profile(GTask *task, gpointer source_object, gpointer task_da
         }
     }
     if (ready && !error) {
-        g_autofree char *path = g_build_filename(directory, name, NULL);
         g_autoptr(GFile) file = g_file_new_for_path(path);
         deleted = g_file_trash(file, cancellable, &error);
     } else if (!ready && (failure == EWOULDBLOCK || failure == EAGAIN)) {
@@ -248,8 +248,54 @@ static void delete_profile(GTask *task, gpointer source_object, gpointer task_da
     if (lock >= 0) close(lock);
     if (source >= 0) close(source);
     if (parent >= 0) close(parent);
-    if (deleted) g_task_return_boolean(task, TRUE);
-    else g_task_return_error(task, g_steal_pointer(&error));
+    if (!deleted) g_propagate_error(result_error, g_steal_pointer(&error));
+    return deleted;
+}
+
+static gboolean removable_data_directory(const char *path, GError **error)
+{
+    g_autofree char *resolved = realpath(path, NULL);
+    if (!resolved) {
+        if (errno == ENOENT) return TRUE;
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+            "Could not inspect profile data directory: %s", g_strerror(errno));
+        return FALSE;
+    }
+    g_autoptr(GFile) directory = g_file_new_for_path(resolved);
+    g_autofree char *data = profiles_directory();
+    g_autofree char *config = g_build_filename(g_get_user_config_dir(), "relapse", "profiles", NULL);
+    g_autofree char *sober = g_build_filename(g_get_home_dir(), ".var", "app", "org.vinegarhq.Sober", NULL);
+    const char *protected[] = {g_get_home_dir(), data, config, sober};
+    for (guint i = 0; i < G_N_ELEMENTS(protected); ++i) {
+        g_autofree char *canonical = realpath(protected[i], NULL);
+        g_autoptr(GFile) shared = g_file_new_for_path(canonical ? canonical : protected[i]);
+        if (g_file_equal(directory, shared) || g_file_has_prefix(shared, directory)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                "The profile data directory includes shared files and cannot be deleted.");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static void delete_profile(GTask *task, gpointer source_object, gpointer task_data, GCancellable *cancellable)
+{
+    (void)source_object;
+    const char *name = task_data;
+    g_autoptr(GError) error = NULL;
+    g_autofree char *data = profile_data_directory(name, &error);
+    if (data && removable_data_directory(data, &error)) {
+        g_autofree char *directory = profiles_directory();
+        g_autofree char *legacy = g_build_filename(directory, name, NULL);
+        g_autofree char *config = g_build_filename(g_get_user_config_dir(), "relapse", "profiles", name, NULL);
+        /* Keep configuration until the data is gone, so a failed deletion can
+         * still be retried using the configured dataDir. Missing paths are fine. */
+        if (trash_profile_directory(data, cancellable, &error) &&
+            trash_profile_directory(legacy, cancellable, &error))
+            trash_profile_directory(config, cancellable, &error);
+    }
+    if (error) g_task_return_error(task, g_steal_pointer(&error));
+    else g_task_return_boolean(task, TRUE);
 }
 
 void profile_delete_async(const char *name, GCancellable *cancellable,
@@ -396,7 +442,7 @@ char *profile_join_uri(const char *place_id, const char *job_id, GError **error)
         *job ? "&gameInstanceId=" : "", job);
 }
 
-GSubprocess *profile_launch(const char *launcher, const char *name,
+GSubprocess *profile_launch(const char *fallback_launcher, const char *name,
                             const char *place_id, const char *job_id, GError **error)
 {
     if (!profile_name_valid(name)) {
@@ -404,10 +450,25 @@ GSubprocess *profile_launch(const char *launcher, const char *name,
             "Use 1–64 letters, digits, dots, underscores or hyphens for the Profile name (excluding . and ..).");
         return NULL;
     }
-    if (!launcher || !g_path_is_absolute(launcher) ||
+    g_autofree char *installed = g_build_filename(g_get_home_dir(), ".local", "bin", "relapse-launcher", NULL);
+    const char *launcher = fallback_launcher;
+    GStatBuf info;
+    if (g_lstat(installed, &info) == 0) {
+        launcher = installed;
+    } else if (errno != ENOENT) {
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+            "Could not inspect launcher: %s", g_strerror(errno));
+        return NULL;
+    }
+    if (!launcher || !*launcher) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+            "Relapse launcher not found. Run the latest Relapse launcher once to set it up.");
+        return NULL;
+    }
+    if (!g_path_is_absolute(launcher) ||
         !g_file_test(launcher, G_FILE_TEST_IS_REGULAR) || g_access(launcher, X_OK) != 0) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-            "Select an executable launcher in Settings first.");
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+            "Launcher is not an executable file: %s. Run the latest Relapse launcher once to set it up.", launcher);
         return NULL;
     }
     if (profile_is_running(name)) {

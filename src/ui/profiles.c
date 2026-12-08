@@ -10,6 +10,8 @@ typedef struct {
     GtkWidget *arrow;
     GListStore *model;
     GtkMultiSelection *selection;
+    GHashTable *identity_checks;
+    GCancellable *requests;
     char **chosen;
     gboolean updating;
     gboolean initialized;
@@ -31,6 +33,37 @@ typedef struct {
     GtkLabel *detail;
 } SocketRow;
 
+typedef struct {
+    GWeakRef picker;
+    char *profile;
+} IdentityLookup;
+
+static void identity_checked(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)source;
+    IdentityLookup *lookup = user_data;
+    g_autoptr(ProfileAccount) account = profile_account_lookup_finish(result, NULL);
+    g_autoptr(GtkWidget) picker = g_weak_ref_get(&lookup->picker);
+    if (picker && account && profile_account_save(lookup->profile, account, NULL)) {
+        SocketPicker *state = g_object_get_data(G_OBJECT(picker), "socket-picker");
+        state->next_identity_check = 0;
+    }
+    g_weak_ref_clear(&lookup->picker);
+    g_free(lookup->profile);
+    g_free(lookup);
+}
+
+static void refresh_identity(SocketPicker *state, const char *profile, const char *cookie)
+{
+    g_autofree char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, cookie, -1);
+    if (g_strcmp0(g_hash_table_lookup(state->identity_checks, profile), hash) == 0) return;
+    g_hash_table_replace(state->identity_checks, g_strdup(profile), g_steal_pointer(&hash));
+    IdentityLookup *lookup = g_new0(IdentityLookup, 1);
+    g_weak_ref_init(&lookup->picker, state->button);
+    lookup->profile = g_strdup(profile);
+    profile_account_lookup_async(cookie, state->requests, identity_checked, lookup);
+}
+
 static void free_identity(gpointer user_data)
 {
     SocketIdentity *identity = user_data;
@@ -40,7 +73,7 @@ static void free_identity(gpointer user_data)
     g_free(identity);
 }
 
-static GtkStringObject *socket_item_new(const char *path)
+static GtkStringObject *socket_item_new(SocketPicker *state, const char *path)
 {
     GtkStringObject *item = gtk_string_object_new(path);
     SocketIdentity *identity = g_new0(SocketIdentity, 1);
@@ -49,6 +82,8 @@ static GtkStringObject *socket_item_new(const char *path)
         g_autofree char *cookie = profile_cookie_read(identity->profile, NULL);
         identity->has_cookie = cookie != NULL;
         identity->account = profile_account_load(identity->profile, cookie);
+        if (cookie && !identity->account) refresh_identity(state, identity->profile, cookie);
+        else g_hash_table_remove(state->identity_checks, identity->profile);
     }
     g_object_set_data_full(G_OBJECT(item), "socket-identity", identity, free_identity);
     return item;
@@ -175,6 +210,9 @@ static void selection_changed(GtkSelectionModel *selection, guint position, guin
 static void free_socket_picker(gpointer user_data)
 {
     SocketPicker *state = user_data;
+    g_cancellable_cancel(state->requests);
+    g_object_unref(state->requests);
+    g_hash_table_unref(state->identity_checks);
     g_signal_handlers_disconnect_by_data(state->selection, state);
     g_strfreev(state->chosen);
     g_object_unref(state->selection);
@@ -188,6 +226,8 @@ GtkWidget *socket_picker_new(SocketSelectedFunc selected, gpointer user_data)
     state->selected = selected;
     state->user_data = user_data;
     state->chosen = g_new0(char *, 1);
+    state->identity_checks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    state->requests = g_cancellable_new();
     state->model = g_list_store_new(GTK_TYPE_STRING_OBJECT);
     state->selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(state->model)));
     state->button = gtk_menu_button_new();
@@ -260,13 +300,13 @@ void socket_picker_update(GtkWidget *picker, const char *const *paths)
     state->updating = TRUE;
     if (paths_changed) {
         g_autoptr(GPtrArray) entries = g_ptr_array_new_with_free_func(g_object_unref);
-        for (guint i = 0; paths[i]; ++i) g_ptr_array_add(entries, socket_item_new(paths[i]));
+        for (guint i = 0; paths[i]; ++i) g_ptr_array_add(entries, socket_item_new(state, paths[i]));
         g_list_store_splice(state->model, 0, count, entries->pdata, entries->len);
     } else {
         gboolean identities_changed = FALSE;
         for (guint i = 0; paths[i]; ++i) {
             g_autoptr(GtkStringObject) old = g_list_model_get_item(G_LIST_MODEL(state->model), i);
-            g_autoptr(GtkStringObject) updated = socket_item_new(paths[i]);
+            g_autoptr(GtkStringObject) updated = socket_item_new(state, paths[i]);
             if (!identity_equal(old, updated)) {
                 gpointer replacement[] = {updated};
                 g_list_store_splice(state->model, i, 1, replacement, 1);

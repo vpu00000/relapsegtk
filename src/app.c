@@ -22,7 +22,7 @@ typedef struct {
     GtkWindow *window;
     Sessions *sessions;
     char *scripts_path;
-    char *launcher_path;
+    char *legacy_launcher_path;
     char **socket_paths;
     guint discovery;
     gboolean redirect_output;
@@ -409,15 +409,6 @@ static gboolean refresh_profiles(gpointer user_data)
     return G_SOURCE_CONTINUE;
 }
 
-static gboolean save_launcher(const char *path, GError **error, gpointer user_data)
-{
-    App *app = user_data;
-    if (!launcher_settings_save(path, error)) return FALSE;
-    g_free(app->launcher_path);
-    app->launcher_path = g_strdup(path);
-    return TRUE;
-}
-
 static gboolean save_scripts_path(const char *path, GError **error, gpointer user_data)
 {
     App *app = user_data;
@@ -467,15 +458,11 @@ static gboolean launch_profile(const char *name, const char *place_id, const cha
                                 GError **error, gpointer user_data)
 {
     App *app = user_data;
-    if (!app->launcher_path || !*app->launcher_path) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Choose a launcher in Settings first.");
-        return FALSE;
-    }
     if (g_hash_table_contains(app->launches, name)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BUSY, "This profile is already running.");
         return FALSE;
     }
-    GSubprocess *process = profile_launch(app->launcher_path, name, place_id, job_id, error);
+    GSubprocess *process = profile_launch(app->legacy_launcher_path, name, place_id, job_id, error);
     if (!process) return FALSE;
     g_hash_table_insert(app->launches, g_strdup(name), process);
     Launch *launch = g_new0(Launch, 1);
@@ -533,7 +520,7 @@ static void free_app(gpointer user_data)
     App *app = user_data;
     window_destroyed(NULL, app);
     g_free(app->scripts_path);
-    g_free(app->launcher_path);
+    g_free(app->legacy_launcher_path);
     g_strfreev(app->socket_paths);
     g_hash_table_unref(app->launches);
     g_hash_table_unref(app->consoles);
@@ -572,7 +559,7 @@ static void activate(GtkApplication *application, gpointer user_data)
     WindowHandlers window_handlers = {
         .execute = execute_script, .open_script = open_script, .active_script_changed = update_execute,
         .editor_settings_changed = save_editor_settings, .restore_tabs_changed = save_restore_tabs,
-        .output_changed = save_output, .launcher_changed = save_launcher, .scripts_changed = save_scripts_path,
+        .output_changed = save_output, .scripts_changed = save_scripts_path,
         .socket_selected = select_socket, .launch_profile = launch_profile, .profile_running = profile_running,
         .profile_session = profile_session
     };
@@ -589,9 +576,8 @@ static void activate(GtkApplication *application, gpointer user_data)
     window_set_output_enabled(app->window, redirect);
     app->redirect_output = redirect;
     g_clear_error(&settings_error);
-    if (!launcher_settings_load(&app->launcher_path, &settings_error))
+    if (!launcher_settings_load(&app->legacy_launcher_path, &settings_error))
         g_printerr("Could not load launcher preference: %s\n", settings_error->message);
-    window_set_launcher(app->window, app->launcher_path);
     window_set_status(app->window, "Disconnected", "Waiting for a socket to become available.", FALSE);
     g_object_set_data_full(G_OBJECT(app->window), "app", app, free_app);
     g_signal_connect(app->window, "destroy", G_CALLBACK(window_destroyed), app);

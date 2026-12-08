@@ -113,10 +113,9 @@ static void message_received(RelapseSocket *socket, GBytes *message, gpointer us
         const char *name = string_member(object, "name");
         clear_target(bridge);
         if (place && g_ascii_isdigit(*place) &&
-            g_ascii_string_to_unsigned(place, 10, 1, G_MAXINT64, NULL, NULL) &&
-            job && g_uuid_string_is_valid(job)) {
+            g_ascii_string_to_unsigned(place, 10, 1, G_MAXINT64, NULL, NULL)) {
             bridge->target.place = g_strdup(place);
-            bridge->target.job = g_strdup(job);
+            if (job && g_uuid_string_is_valid(job)) bridge->target.job = g_strdup(job);
             if (name && *name && strlen(name) <= 255 && !strpbrk(name, "\r\n\t"))
                 bridge->target.title = g_strdup(name);
         }
@@ -253,7 +252,7 @@ gboolean console_bridge_is_ready(ConsoleBridge *bridge)
 
 const ProfileJoinTarget *console_bridge_join_target(ConsoleBridge *bridge)
 {
-    return bridge && bridge->ready && bridge->target.job ? &bridge->target : NULL;
+    return bridge && bridge->ready && bridge->target.place ? &bridge->target : NULL;
 }
 
 gboolean console_bridge_result(ConsoleBridge *bridge, gint64 id, gboolean submitted, const char *detail)

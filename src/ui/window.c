@@ -36,11 +36,6 @@ static Window *window_data(GtkWindow *window)
     return g_object_get_data(G_OBJECT(window), "window");
 }
 
-void window_set_launcher(GtkWindow *window, const char *path)
-{
-    settings_set_launcher(window_data(window)->settings_page, path);
-}
-
 void window_set_scripts_path(GtkWindow *window, const char *path)
 {
     Window *state = window_data(window);
@@ -61,13 +56,6 @@ void window_update_profiles(GtkWindow *window, const char *const *names,
     Window *state = window_data(window);
     accounts_update(state->accounts, names);
     socket_picker_update(state->socket_picker, sockets);
-}
-
-static gboolean launcher_changed(const char *path, GError **error, gpointer user_data)
-{
-    Window *state = window_data(user_data);
-    return !state->stopped && (!state->handlers.launcher_changed ||
-        state->handlers.launcher_changed(path, error, state->user_data));
 }
 
 static gboolean scripts_changed(const char *path, GError **error, gpointer user_data)
@@ -545,7 +533,7 @@ GtkWindow *window_new(GtkApplication *application, const char *scripts_path,
     gtk_stack_add_titled(state->views, state->accounts, "accounts", "Profiles");
     EditorSettings defaults = editor_settings_defaults();
     state->settings_page = settings_new(&defaults, editor_settings_changed, restore_tabs_changed,
-                                        output_changed, launcher_changed, scripts_changed, window);
+                                        output_changed, scripts_changed, window);
     gtk_stack_add_titled(state->views, state->settings_page, "settings", "Settings");
     window_set_editor_settings(window, &defaults);
     settings_set_scripts_path(state->settings_page, scripts_path);

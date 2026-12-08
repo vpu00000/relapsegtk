@@ -96,9 +96,9 @@ local currentPlace, placeName
 local function reportPlace(connection)
     local place, job = game.PlaceId, game.JobId
     local message = { type = "place" }
-    if place > 0 and job ~= "" then
+    if place > 0 then
         message.placeId = string.format("%.0f", place)
-        message.jobId = job
+        if job ~= "" then message.jobId = job end
         if currentPlace == place then message.name = placeName end
     end
     if connection then send(connection, message) else broadcast(message) end
